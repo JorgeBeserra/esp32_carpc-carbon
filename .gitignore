@@ -12,3 +12,6 @@ hardware/_autosave-*
 hardware/~*.lck
 hardware/*.kicad_sch-bak
 hardware/*.kicad_pcb-bak
+
+# KiCad 10: histórico local do projeto (é um repositório git próprio e não deve ser versionado)
+hardware/.history/
