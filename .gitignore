@@ -3,3 +3,12 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# KiCad: arquivos locais ou gerados (o CarPC.kicad_pro deve ser versionado)
+hardware/*.kicad_prl
+hardware/*-backups/
+hardware/fp-info-cache
+hardware/_autosave-*
+hardware/~*.lck
+hardware/*.kicad_sch-bak
+hardware/*.kicad_pcb-bak
