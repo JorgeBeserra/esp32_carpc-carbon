@@ -36,6 +36,7 @@
 #include "sys_io.h"
 #include "lawicel.h"
 #include "rtc_ds1307.h"
+#include "tdf8530.h"
 
 extern void CANHandler();
 
@@ -109,6 +110,8 @@ void SerialConsole::printMenu()
     Logger::console("SETTIME=%s - Format: YYYY-MM-DDTHH:MM:SS", rtc.nowString().c_str());
     
     Logger::console("MOSFET=%i", digitalRead(MOSFET_PIN));
+    Logger::console("AMP=%i - Amplificador TDF8530: 0 = desligado (standby), 1 = mudo, 2 = operando", (int)amp.mode());
+    Logger::console("AMPDIAG=1 - Le o diagnostico do TDF8530 (I2C 0x20); pino DIAG=%s", digitalRead(AMP_DIAG_PIN) == LOW ? "BAIXO (falha)" : "alto");
 }
 
 /*	There is a help menu (press H or h or ?)
@@ -402,6 +405,24 @@ void SerialConsole::handleConfigCmd()
             }
         } else {
             Logger::console("Format: YYYY-MM-DDTHH:MM:SS");
+        }
+    } else if (cmdString == String("AMP")) {
+        if (!amp.present()) {
+            Logger::console("TDF8530 nao responde no I2C (endereco 0x20). Verifique a alimentacao e a ligacao SDA/SCL");
+        } else if (newValue < 0 || newValue > 2) {
+            Logger::console("Valor invalido para AMP (0 = desligado, 1 = mudo, 2 = operando)");
+        } else if (amp.setMode((AmpMode)newValue)) {
+            Logger::console("Amplificador em modo %i", newValue);
+        } else {
+            Logger::console("Falha ao escrever no TDF8530");
+        }
+    } else if (cmdString == String("AMPDIAG")) {
+        AmpDiag d;
+        if (amp.readDiag(d)) {
+            Logger::console("TDF8530 DB1..DB4 = %02X %02X %02X %02X, DIAG=%s -> %s", d.db[0], d.db[1], d.db[2], d.db[3],
+                            d.diagPinLow ? "BAIXO" : "alto", amp.describe(d).c_str());
+        } else {
+            Logger::console("Falha ao ler o TDF8530");
         }
     } else if (cmdString == String("MOSFET")) {
         if (newValue == 1) {

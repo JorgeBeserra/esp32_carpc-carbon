@@ -1,4 +1,5 @@
 #include "rtc_ds1307.h"
+#include "i2c_bus.h"
 
 static uint8_t bcd2bin(uint8_t val) {
     return val - 6 * (val >> 4);
@@ -9,21 +10,17 @@ static uint8_t bin2bcd(uint8_t val) {
 }
 
 // O RTC e lido pela tarefa do ADC e pela tarefa principal (Logger). Cada acesso sao duas
-// transacoes I2C, entao precisam ser serializadas para nao misturar os dados.
-static SemaphoreHandle_t rtcMutex = nullptr;
-
+// transacoes I2C, entao precisam ser serializadas (mutex compartilhado com o amplificador).
 static bool rtcLock() {
-    if (!rtcMutex) return true; // begin() ainda nao foi chamado (somente uma tarefa rodando)
-    return xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(200)) == pdTRUE;
+    return i2cLock(200);
 }
 
 static void rtcUnlock() {
-    if (rtcMutex) xSemaphoreGive(rtcMutex);
+    i2cUnlock();
 }
 
 bool RTC_DS1307::begin() {
-    if (!rtcMutex) rtcMutex = xSemaphoreCreateMutex();
-    Wire.begin();
+    i2cBusInit();
     return true;
 }
 

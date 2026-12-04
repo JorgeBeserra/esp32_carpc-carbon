@@ -36,6 +36,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "can_manager.h"
 #include "lawicel.h"
 #include "rtc_ds1307.h"
+#include "tdf8530.h"
 
 byte i = 0;
 
@@ -166,6 +167,7 @@ void setup()
     //Serial.begin(115200); //for testing
 
     rtc.begin();
+    amp.begin(); // so verifica o TDF8530 no I2C; o amplificador continua desligado ate o comando AMP=
 
     pinMode(MOSFET_PIN, OUTPUT);
     digitalWrite(MOSFET_PIN, HIGH);  // Mantém Raspberry ligada inicialmente
