@@ -8,25 +8,77 @@
 #include "ELM327_Emulator.h"
 #include "esp_sleep.h"
 #include "driver/rtc_io.h"
+#include "driver/gpio.h"
+#include "power_manager.h"
 
 unsigned long lastCANActivity = 0;
 extern unsigned long lastSerialActivity;
 extern unsigned long startupTime;
-bool warningSent = false;
-bool shutdownCanceled = false;
-bool sleeping = false;
-static bool shutdownSent = false; // "ShuttingDown" ja foi enviado neste ciclo de inatividade
 
-// Escreve sempre no pino: o console (MOSFET=0 / SHUTDOWN) tambem altera o pino diretamente,
-// entao um estado em cache ficaria dessincronizado e impediria religar o Raspberry.
+static PowerManager power({STARTUP_DELAY, LOCKED_SHUTDOWN, IDLE_SHUTDOWN, SHUTDOWN_WARNING,
+                           SHUTDOWN_REPEAT, SHUTDOWN_NO_ACK_CUT, PI_HALT_TIME, RELAY_MIN_OFF,
+                           IGNITION_HOLD});
+static bool powerStarted = false;
+static bool piShutdownAckPending = false;  // SHUTDOWN=1 recebido do Raspberry
+static bool powerTestPending = false;      // POWERTEST=1 recebido
+static bool powerTestMode = false;         // teste: nao mexe no rele
+static unsigned long lastSeenSerialActivity = 0;
+
+#define SLEEP_TIMER_WAKE_US (30ULL * 1000000ULL) // acorda a cada 30 s para conferir o CAN
+
 static void setMosfet(bool state)
 {
+    if (powerTestMode) return;
+    gpio_hold_dis((gpio_num_t)MOSFET_PIN);
     digitalWrite(MOSFET_PIN, state ? HIGH : LOW);
+}
+
+void powerPiShutdownAck()
+{
+    piShutdownAckPending = true;
+}
+
+void powerTest()
+{
+    powerTestPending = true;
+}
+
+// Light sleep ate o CAN voltar (ou o timer). O rele fica como esta (pino travado).
+// O driver TWAI continua instalado (parar e reinstalar o driver aqui travava o ESP32
+// ao acordar). Retorna true se acordou pelo pino RX do CAN.
+static bool enterLightSleep()
+{
+    Serial.println("Entering sleep mode...");
+    Serial.flush(); // garante que a mensagem saia antes de parar os clocks
+    gpio_hold_en((gpio_num_t)MOSFET_PIN);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_UART); // Evita acordar pela serial
+    // O RX do CAN fica em nivel alto (recessivo) com o barramento parado e vai a
+    // nivel baixo (dominante) quando ha trafego: acorda em nivel 0.
+    esp_sleep_enable_ext0_wakeup((gpio_num_t)CAN_INT_PIN, 0);
+    esp_sleep_enable_timer_wakeup(SLEEP_TIMER_WAKE_US);
+    esp_light_sleep_start(); // ESP32 dorme
+    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT0);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    // ext0 deixa o pino no dominio RTC; devolve para o GPIO digital (RX do TWAI)
+    rtc_gpio_deinit((gpio_num_t)CAN_INT_PIN);
+    gpio_hold_dis((gpio_num_t)MOSFET_PIN);
+    bool byCan = (cause == ESP_SLEEP_WAKEUP_EXT0);
+    Serial.println(byCan ? "Woke from sleep (CAN)" : "Woke from sleep (timer)");
+    return byCan;
 }
 
 // Lista de IDs a filtrar apenas na serial
 const uint32_t SERIAL_FILTERED_IDS[] = {0x3B3, 0x3AA, 0x202};
 const int NUM_SERIAL_FILTERED_IDS = sizeof(SERIAL_FILTERED_IDS) / sizeof(SERIAL_FILTERED_IDS[0]);
+// CANALL=1 no console: manda todos os IDs para a serial (para descobrir mensagens novas).
+// Nao fica salvo: volta ao filtro ao reiniciar.
+static bool serialAllIds = false;
+
+void setSerialAllIds(bool all)
+{
+    serialAllIds = all;
+}
 
 CANManager::CANManager()
 {
@@ -160,7 +212,7 @@ void CANManager::displayFrame(CAN_FRAME &frame, int whichBus)
         else 
         {
             // Aplica filtro apenas para serial
-            bool shouldSendToSerial = false;
+            bool shouldSendToSerial = serialAllIds;
             for (int j = 0; j < NUM_SERIAL_FILTERED_IDS; j++) {
                 if (frame.id == SERIAL_FILTERED_IDS[j]) {
                     shouldSendToSerial = true;
@@ -186,7 +238,7 @@ void CANManager::displayFrame(CAN_FRAME_FD &frame, int whichBus)
         else 
         {
             // Aplica filtro apenas para serial
-            bool shouldSendToSerial = false;
+            bool shouldSendToSerial = serialAllIds;
             for (int j = 0; j < NUM_SERIAL_FILTERED_IDS; j++) {
                 if (frame.id == SERIAL_FILTERED_IDS[j]) {
                     shouldSendToSerial = true;
@@ -202,7 +254,6 @@ void CANManager::displayFrame(CAN_FRAME_FD &frame, int whichBus)
 
 void CANManager::loop()
 {
-    if (sleeping) return; // Se estiver dormindo, nada acontece até ser acordado
 
     CAN_FRAME incoming;
     CAN_FRAME_FD inFD;
@@ -243,6 +294,14 @@ void CANManager::loop()
             {
                 canBuses[i]->read(incoming);
                 addBits(i, incoming);
+                if (incoming.id == KEY_STATE_CAN_ID && incoming.length >= 1) {
+                    switch (power.keyState(millis(), incoming.data.uint8[0])) {
+                    case KE_LOCKED: Logger::console("Car: travado"); break;
+                    case KE_UNLOCKED: Logger::console("Car: destravado"); break;
+                    case KE_IGNITION_ON: Logger::console("Car: ignicao ligada"); break;
+                    default: break;
+                    }
+                }
                 // O ELM precisa do ID original: sendFrameToBuffer pode alterar o frame
                 if ( (incoming.id > 0x7DF && incoming.id < 0x7F0) || elmEmulator.getMonitorMode() ) elmEmulator.processCANReply(incoming);
                 displayFrame(incoming, i);
@@ -266,67 +325,47 @@ void CANManager::loop()
         if (messagesProcessed >= MAX_MESSAGES_PER_LOOP) break;
     }
 
-    // Atualiza o estado do MOSFET com base na atividade CAN ou serial
-    if (canActive) {
-        lastCANActivity = millis();
-        warningSent = false; // Reseta o aviso se houver tráfego
-        shutdownCanceled = false; // Se houver tráfego CAN, o desligamento é cancelado
-        shutdownSent = false;
+    // Energia do Raspberry e do amplificador (ver src/power_manager.h)
+    unsigned long now = millis();
+    if (!powerStarted) {
+        power.begin(now);
+        powerStarted = true;
+    }
+    uint32_t actions = PA_NONE;
+    if (canActive) lastCANActivity = now;
+    if (powerTestPending) {
+        powerTestPending = false;
+        powerTestMode = true;
+        power.forceOff(now);
+        Logger::console("PowerTest: rele mantido ligado, esperando destravar ou ligar o carro");
+    }
+    if (piShutdownAckPending) {
+        piShutdownAckPending = false;
+        power.piShutdownAck(now);
+        Logger::console("ShutdownAck");
+    } else if (lastSerialActivity != lastSeenSerialActivity) {
+        actions |= power.hostActivity(now);
+    }
+    lastSeenSerialActivity = lastSerialActivity;
+    actions |= power.update(now, (uint32_t)messagesProcessed);
+
+    if (actions & PA_SEND_CANCELED) Logger::console("ShutdownCanceled");
+    if (actions & PA_SEND_WARNING) Logger::console("ShutdownForInactivity");
+    if (actions & PA_SEND_SHUTDOWN) Logger::console("ShuttingDown");
+    if (actions & PA_RELAY_OFF) {
+        Logger::console("PowerOff");
+        setMosfet(false);
+    }
+    if (actions & PA_RELAY_ON) {
         setMosfet(true);
-    } else {
-        unsigned long lastActivity = lastCANActivity;
-        if (lastSerialActivity > lastActivity) lastActivity = lastSerialActivity;
-        unsigned long timeSinceLastActivity = millis() - lastActivity;
-
-        if (millis() - startupTime < STARTUP_DELAY) {
-            // Mantém ligado durante o período inicial
-            setMosfet(true);      
-        } else {
-            if (timeSinceLastActivity < TIMEOUT_WARNING)
-            {
-                // Houve atividade serial recente: reinicia o ciclo de desligamento
-                warningSent = false;
-                shutdownSent = false;
-            }
-            else if (!warningSent)
-            {
-                Logger::console("ShutdownForInactivity");
-                warningSent = true; // Evita repetição do aviso
-            }
-
-            if (timeSinceLastActivity >= TIMEOUT_SHUTDOWN && !shutdownSent)
-            {
-                // Aqui o Raspberry deve interpretar esse comando e desligar
-                Logger::console("ShuttingDown");
-                shutdownSent = true;
-            }
-
-            // Espera TIMEOUT_SLEEP_GRACE apos o "ShuttingDown" antes de dormir, para que o
-            // Raspberry ainda consiga responder pela serial (ex.: SHUTDOWN=1)
-            if (timeSinceLastActivity >= (TIMEOUT_SHUTDOWN + TIMEOUT_SLEEP_GRACE))
-            {
-                //digitalWrite(MOSFET_PIN, LOW);  // Desativa o MOSFET
-
-                Serial.println("Entering sleep mode...");
-                Serial.flush(); // garante que a mensagem saia antes de parar os clocks
-                sleeping = true;
-                esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_UART); // Evita acordar pela serial
-                // O RX do CAN fica em nivel alto (recessivo) com o barramento parado e vai a
-                // nivel baixo (dominante) quando ha trafego: acorda em nivel 0.
-                esp_sleep_enable_ext0_wakeup((gpio_num_t)CAN_INT_PIN, 0);
-                esp_light_sleep_start(); // ESP32 dorme
-                esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT0);
-                // ext0 deixa o pino no dominio RTC; devolve para o GPIO digital (RX do TWAI)
-                rtc_gpio_deinit((gpio_num_t)CAN_INT_PIN);
-                sleeping = false; // volta a processar apos acordar
-                Serial.println("Woke from sleep");
-                lastCANActivity = millis();  // evita novo sleep imediato
-                warningSent = false;
-                shutdownSent = false;
-                setMosfet(true);
-            }
-        }
-
+        Logger::console(powerTestMode ? "PowerOn (teste: carro destravado/ligado)" : "PowerOn");
+        powerTestMode = false;
+    }
+    if (actions & PA_SLEEP) {
+        // Acordou (CAN ou timer): fica acordado escutando; so religa o rele se o carro
+        // for destravado ou a ignicao ligada (0x3B3).
+        enterLightSleep();
+        power.wokeUp(millis());
     }
 
     // Cede controle ao FreeRTOS ao final de cada iteração

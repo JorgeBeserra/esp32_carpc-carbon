@@ -11,6 +11,13 @@ typedef struct {
     uint8_t busloadPercentage;
 } BUSLOAD;
 
+// Raspberry confirmou o desligamento (comando SHUTDOWN=1 do console)
+void powerPiShutdownAck();
+// Teste do acordar pelo CAN sem desligar o rele (comando POWERTEST=1)
+void powerTest();
+// CANALL=1: todos os IDs na serial; CANALL=0: so os IDs filtrados
+void setSerialAllIds(bool all);
+
 class CAN_COMMON;
 class CAN_FRAME;
 class CAN_FRAME_FD;

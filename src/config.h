@@ -48,7 +48,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //This keeps the latency more consistent. Otherwise the buffer could partially fill and never send.
 #define SER_BUFF_FLUSH_INTERVAL 20000
 
-#define CFG_BUILD_NUM   622
+#define CFG_BUILD_NUM   624
 #define CFG_VERSION "Alpha Feb 12 2025"
 #define PREF_NAME   "ESP32RET"
 #define EVTV_NAME   "ESP32RET"
@@ -77,10 +77,17 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #define MOSFET_PIN 19  // GPIO para controle do MOSFET
 #define CAN_INT_PIN GPIO_NUM_4
-#define STARTUP_DELAY 60000UL // tempo inicial para manter o MOSFET ligado (1 minuto)
-#define TIMEOUT_WARNING 10000  // 1 minuto sem atividade CAN para enviar o aviso -> Temporario em 30 segundos
-#define TIMEOUT_SHUTDOWN 30000 // 5 minutos para desligamento total -> Temporario em 1 minuto
-#define TIMEOUT_SLEEP_GRACE 20000 // tempo apos o "ShuttingDown" para o Raspberry responder antes do light sleep
+// Energia do Raspberry e do amplificador (rele no MOSFET_PIN). Ver src/power_manager.h
+#define STARTUP_DELAY 60000UL        // depois de ligar o rele, nao desliga durante esse tempo (1 min)
+#define LOCKED_SHUTDOWN 120000UL     // carro travado: pede o desligamento "ShuttingDown" (2 min)
+#define IDLE_SHUTDOWN 600000UL       // destravado com a ignicao desligada: pede o desligamento (10 min)
+#define SHUTDOWN_WARNING 60000UL     // aviso "ShutdownForInactivity" esse tempo antes (1 min)
+#define SHUTDOWN_REPEAT 5000UL       // repete o "ShuttingDown" ate o Raspberry responder SHUTDOWN=1
+#define SHUTDOWN_NO_ACK_CUT 120000UL // sem resposta do Raspberry: corta o rele mesmo assim (2 min)
+#define PI_HALT_TIME 25000UL         // tempo para o Raspberry terminar de desligar antes de cortar o rele
+#define RELAY_MIN_OFF 3000UL         // tempo minimo com o rele desligado antes de religar
+#define IGNITION_HOLD 5000UL         // ignicao conta como ligada ate 5 s sem 0x3B3 com ignicao
+#define KEY_STATE_CAN_ID 0x3B3       // byte 0: 0x04 destravado, 0x40 ignicao, 0x20 partida (Ford Ka 2019)
 
 //How many devices to allow to connect to our WiFi telnet port?
 #define MAX_CLIENTS 1

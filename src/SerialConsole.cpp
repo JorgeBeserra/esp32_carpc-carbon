@@ -37,6 +37,7 @@
 #include "lawicel.h"
 #include "rtc_ds1307.h"
 #include "tdf8530.h"
+#include "can_manager.h"
 
 extern void CANHandler();
 
@@ -435,10 +436,14 @@ void SerialConsole::handleConfigCmd()
             Logger::console("Valor inválido para MOSFET (use 0 ou 1)");
         }
     }else if (cmdString == String("SHUTDOWN")) {
-            Logger::console("Desligamento em 15 segundos...");
-            delay(15000); // espera 15.000 milissegundos = 15 segundos
-            digitalWrite(MOSFET_PIN, LOW);
-            Logger::console("Desligado por ShutDown");
+            // O Raspberry esta desligando: o rele e cortado PI_HALT_TIME depois
+            // (sem travar o loop, para o CAN continuar sendo lido)
+            if (newValue == 1) powerPiShutdownAck();
+    }else if (cmdString == String("CANALL")) {
+            setSerialAllIds(newValue == 1);
+            Logger::console(newValue == 1 ? "CANALL: todos os IDs na serial" : "CANALL: so os IDs filtrados");
+    }else if (cmdString == String("POWERTEST")) {
+            if (newValue == 1) powerTest();
     }else if (cmdString == String("SYSTYPE")) {
         if (newValue < 0) newValue = 0;
         if (newValue > 2) newValue = 2;
